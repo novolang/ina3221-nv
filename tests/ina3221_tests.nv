@@ -22,7 +22,7 @@
 
 use std.test
 use embedded_hal.{ BoardI2c, BoardGpio, I2cBus, GpioOut }
-use dev_bus.{ DeviceWiring, DevBytes }
+use dev_bus.{ DeviceWiring, DevBytes, RegPort }
 use dev_power.{ MilliVolts }
 use dev_current.{ MicroVolts, MicroAmps, MicroWatts, MonReading, MonAlert, CurrentMonitor, CurrentMonitorAsync, MON_FLAG_ALERT, MON_FLAG_READY, MON_FLAG_OVERFLOW }
 use dev_id.{ DeviceId, Identifiable }
@@ -205,15 +205,21 @@ struct Dut
     pins: FakePins
     w: DeviceWiring
 
-impl Ina3221Port for Dut
-    fn setup(self) -> Bool [hw]
-        ina3221.i2c_setup(self.bus, self.pins, self.w)
-
+impl RegPort for Dut
     fn read_regs(self, reg: Int, n: Int, var dst: DevBytes) -> Bool [hw]
         ina3221.i2c_read_into(self.bus, self.w, reg, n, var dst)
 
+    fn write_reg(self, reg: Int, v: Int) -> Bool [hw]
+        var src: DevBytes = Vec.new()
+        let _ = src.push((v & 0xFF) as u8)
+        ina3221.i2c_write(self.bus, self.w, reg, src)
+
     fn write_regs(self, reg: Int, src: DevBytes) -> Bool [hw]
         ina3221.i2c_write(self.bus, self.w, reg, src)
+
+impl Ina3221Port for Dut
+    fn setup(self) -> Bool [hw]
+        ina3221.i2c_setup(self.bus, self.pins, self.w)
 
     fn alert_level(self) -> Int [hw]
         ina3221.alert_level_of(self.pins, self.w)
@@ -522,14 +528,14 @@ fn test_the_alert_bits_number_the_summation_channels_downward() [io, hw]
 fn test_a_read_is_the_pointer_then_a_repeated_start_and_two_bytes() [io, hw]
     let c = chip()
     let d = dut(c)
-    test.assert_eq(int_or(ina3221.reg_read(d, 0xFE)), 0x5449)
+    test.assert_eq(int_or(d.read_reg16_be(0xFE)), 0x5449)
     log_is(c, [2, 0x40, 0xFE, 2, -1])
 
 @test
 fn test_a_write_is_the_pointer_then_the_high_byte_then_the_low() [io, hw]
     let c = chip()
     let d = dut(c)
-    test.assert(ina3221.reg_write(d, 0x0E, 0x1234))
+    test.assert(d.write_reg16_be(0x0E, 0x1234))
     log_is(c, [1, 0x40, 0x0E, 0x12, 0x34, -1])
     test.assert_eq(at(c.regs, 0x0E), 0x1234)
 
@@ -537,21 +543,21 @@ fn test_a_write_is_the_pointer_then_the_high_byte_then_the_low() [io, hw]
 fn test_a_set_register_is_read_back_under_a_mask() [io, hw]
     let c = chip()
     let d = dut(c)
-    test.assert(ina3221.reg_set(d, 0x10, 0x2710, 0x7FF8))
+    test.assert(d.write_reg16_be_verified(0x10, 0x2710, 0x7FF8))
     log_is(c, [1, 0x40, 0x10, 0x27, 0x10, -1, 2, 0x40, 0x10, 2, -1])
     // A register that ignores the write differs from what was written.
     c.ro.insert(0x10, 1)
-    test.assert(not ina3221.reg_set(d, 0x10, 0x1110, 0x7FF8))
+    test.assert(not d.write_reg16_be_verified(0x10, 0x1110, 0x7FF8))
     // Bits outside the mask are not compared: the register holds 0x2710.
-    test.assert(ina3221.reg_set(d, 0x10, 0x2718, 0x7FF0))
-    test.assert(not ina3221.reg_set(d, 0x10, 0x2718, 0x7FF8))
+    test.assert(d.write_reg16_be_verified(0x10, 0x2718, 0x7FF0))
+    test.assert(not d.write_reg16_be_verified(0x10, 0x2718, 0x7FF8))
     c.ro.insert(0x10, 0)
     // A write the part refuses, and a read-back it does not answer.
     c.st.insert(42, 0)
-    test.assert(not ina3221.reg_set(d, 0x10, 0x2220, 0x7FF8))
+    test.assert(not d.write_reg16_be_verified(0x10, 0x2220, 0x7FF8))
     c.st.insert(42, 1)
     c.st.insert(41, 0)
-    test.assert(not ina3221.reg_set(d, 0x10, 0x2220, 0x7FF8))
+    test.assert(not d.write_reg16_be_verified(0x10, 0x2220, 0x7FF8))
 
 @test
 fn test_a_read_longer_than_one_register_is_not_something_the_part_defines() [io, hw]
@@ -566,8 +572,8 @@ fn test_a_part_that_is_not_there_does_not_answer() [io, hw]
     let c = chip()
     c.st.insert(4, 0)
     let d = dut(c)
-    test.assert(ina3221.reg_read(d, 0x00) == None)
-    test.assert(not ina3221.reg_write(d, 0x00, 1))
+    test.assert(d.read_reg16_be(0x00) == None)
+    test.assert(not d.write_reg16_be(0x00, 1))
     test.assert(ina3221.manufacturer_read(d) == None)
     test.assert(ina3221.die_read(d) == None)
     test.assert(ina3221.id_read(d) == None)
@@ -595,9 +601,9 @@ fn test_the_part_answers_only_at_its_own_address() [io, hw]
     let c = chip()
     c.st.insert(5, 0x41)
     let d = dut(c)
-    test.assert(ina3221.reg_read(d, 0x00) == None)
+    test.assert(d.read_reg16_be(0x00) == None)
     let e = Dut { bus: FakeI2c { c: c }, pins: pins(), w: dev_bus.wiring_i2c(0, 0x41) }
-    test.assert_eq(int_or(ina3221.reg_read(e, 0x00)), 0x7127)
+    test.assert_eq(int_or(e.read_reg16_be(0x00)), 0x7127)
 
 @test
 fn test_a_wiring_with_no_address_is_not_an_i2c_part() [io, hw]
@@ -1236,6 +1242,7 @@ fn test_the_type_over_absent_hardware() [io, hw]
     test.assert_eq(p.shunt(3), 0)
     test.assert(not p.begin())
     test.assert(p.reg(0x00) == None)
+    test.assert(not p.port.write_reg(0x00, 1))
     test.assert(p.shunt_voltage(0) == None)
     test.assert(p.flags() == None)
     test.assert(not p.ready())
@@ -1352,3 +1359,13 @@ fn test_an_awaited_measurement_of_nothing_answers_none() [io, hw, async, time]
     e.st.insert(4, 0)
     let u = timed(e)
     test.assert(await u.mon_measure(0) == None)
+
+// ── The functions that the register methods replace ──────────────────
+
+@test
+fn test_the_deprecated_register_functions_answer_as_the_methods_do() [io, hw]
+    let c = chip()
+    let d = dut(c)
+    test.assert_eq(ina3221.reg_read(d, 0xFE), d.read_reg16_be(0xFE))
+    test.assert_eq(ina3221.reg_write(d, 0xFE, 0x1234), d.write_reg16_be(0xFE, 0x1234))
+    test.assert_eq(ina3221.reg_set(d, 0xFE, 0x1234, 0xFFFF), d.write_reg16_be_verified(0xFE, 0x1234, 0xFFFF))

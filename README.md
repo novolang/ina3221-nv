@@ -185,7 +185,7 @@ after channel 1 does, at power-up.  The pins are open-drain.
 
 | Module | What is in it |
 |---|---|
-| `ina3221` | The types `Ina3221`, `Ina3221Config`, `Ina3221Flags` and `Ina3221Alert`, the trait `Ina3221Port`, the bus framing, the registers, the identity, the configuration, the readings, the alerts and the bring-up |
+| `ina3221` | The types `Ina3221`, `Ina3221Config`, `Ina3221Flags` and `Ina3221Alert`, the trait `Ina3221Port` over devices-nv's `RegPort`, the bus framing, the registers, the identity, the configuration, the readings, the alerts and the bring-up |
 | `ina3221_async` | `Ina3221Timed`, the awaitable form of the measurement, for a host scheduler |
 
 ## How to choose an entry point
@@ -219,7 +219,7 @@ type implements `CurrentMonitor` and `Identifiable`.
 | `reg(r)` | any register |
 
 A program that holds its own bus, or a test with a double of the part,
-implements `Ina3221Port` over its bus and calls the module's functions,
+implements devices-nv's `RegPort` (`read_regs` and `write_reg`; the register reads and read-modify-writes, the 16-bit reads and writes, `port.read_reg16_be(reg)` and `port.write_reg16_be(reg, v)`, are its methods) and `Ina3221Port` over its bus and calls the module's functions,
 which take the port: `ina3221.reading_of(port, ch, shunt)`,
 `ina3221.critical_write(port, ch, uv)`.  The framing is `i2c_read_into` and
 `i2c_write`, generic over `I2cBus`.  The conversions are `shunt_uv_of`,
